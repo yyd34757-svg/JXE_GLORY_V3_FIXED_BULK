@@ -771,6 +771,9 @@ button.dtl-btn.accent{background:rgba(226,192,109,.12)!important;border-color:rg
             <button class="launch-btn" id="launch-btn" onclick="launchGroup()">
                 <i class="fa-solid fa-bolt"></i><span id="launch-text">Insufficient Credits</span>
             </button>
+            <button class="launch-btn" id="join-guild-btn" onclick="joinBulkGuild()" style="display:none;margin-top:8px">
+                <i class="fa-solid fa-user-group"></i><span id="join-guild-text">Join Guild</span>
+            </button>
         </div>
 
         <div class="card">
@@ -1008,7 +1011,29 @@ function setGuildMode(mode){
     document.getElementById("g-mode-guest").style.opacity = _guildMode === "guest" ? "1" : ".65";
     document.getElementById("g-mode-bulk").style.opacity = _guildMode === "bulk" ? "1" : ".65";
     document.getElementById("g-count").closest(".field").style.display = _guildMode === "bulk" ? "none" : "";
+    document.getElementById("join-guild-btn").style.display = _guildMode === "bulk" ? "" : "none";
     updateLaunchButton();
+}
+
+async function joinBulkGuild(){
+    const clan = document.getElementById("g-clan").value.trim();
+    const region = document.getElementById("g-region").value;
+    if(!clan){ toast("Enter Clan ID to join", "error"); return; }
+    const btn = document.getElementById("join-guild-btn");
+    btn.disabled = true;
+    document.getElementById("join-guild-text").innerText = "Joining…";
+    try{
+        const r = await fetch("/api/user/bulk_join_guild", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({guild_id: clan, region})});
+        const d = await r.json();
+        if(!d.ok){ toast(d.error || "Failed", "error"); return; }
+        const parts = [];
+        if(d.sent.length) parts.push(`${d.sent.length} ta join request gese`);
+        if(d.failed.length) parts.push(`${d.failed.length} ta fail`);
+        if(d.not_ready.length) parts.push(`${d.not_ready.length} ta ekhono login hoy nai`);
+        toast(parts.join(", ") || "Kichu holo na", d.sent.length ? "success" : "error");
+        loadBots();
+    }catch(e){ toast("Network error", "error"); }
+    finally{ btn.disabled = false; document.getElementById("join-guild-text").innerText = "Join Guild"; }
 }
 
 function updateLaunchButton(){

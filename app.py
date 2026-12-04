@@ -3091,6 +3091,10 @@ async def api_start_bulk_guild(request):
         return aiohttp.web.json_response({"ok": False, "error": msg, "errors": errors})
     if bot_state.creating:
         return aiohttp.web.json_response({"ok": False, "error": "Another squad launch is already in progress. Wait a moment and retry."})
+    # Remember this batch for the Join Guild button: it sends a guild
+    # join request for exactly these UIDs.
+    bot_state.last_bulk_uids = [str(e["uid"]) for e in entries]
+    bot_state.last_bulk_region = region
     if not guild_id:
         # No guild given: bots STILL need a team file, because My Guilds
         # (/api/teams) only lists team files — without one the bots run
@@ -3159,6 +3163,74 @@ async def api_start_bulk_guild(request):
     return aiohttp.web.json_response({
         "ok": True, "group_id": gid, "started": started,
         "skipped": skipped, "errors": errors,
+    })
+
+
+async def api_bulk_join_guild(request):
+    """Join Guild button for Bulk: sends a guild join request
+    (RequestJoinClan, the app's existing join_clan) for every account
+    from the last Bulk batch — plus any BULK solo-group team files —
+    to the Clan/Guild ID given. Accounts that are still logging in
+    (no token yet) are reported as not_ready instead of failing.
+    Body: {"guild_id"/"clan_id": ..., "region": "BD"}.
+    """
+    s = _current_user(request)
+    if not s:
+        return aiohttp.web.json_response({"ok": False, "error": "Not logged in"})
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    guild_id = str(body.get("clan_id") or body.get("guild_id") or "").strip()
+    region = str(body.get("region") or "BD").upper()
+    if not guild_id:
+        return aiohttp.web.json_response({"ok": False, "error": "Guild / Clan ID is required — enter it above, then Join"})
+    uids: list = []
+    for u in list(getattr(bot_state, "last_bulk_uids", []) or []):
+        if str(u) not in uids:
+            uids.append(str(u))
+    try:
+        for t in load_all_team_files():
+            if str(t.get("clan_id")) == "BULK":
+                for a in t.get("accounts", []):
+                    au = str(a.get("uid") or a.get("account_id") or "")
+                    if au and au not in uids:
+                        uids.append(au)
+    except Exception:
+        pass
+    if not uids:
+        return aiohttp.web.json_response({"ok": False, "error": "No bulk accounts yet — Start Bulk Bots first"})
+    sent: list = []
+    failed: list = []
+    not_ready: list = []
+    for uid in uids:
+        token = ""
+        try:
+            live = bot_state.get_account(uid) or {}
+            token = str(live.get("token") or "")
+        except Exception:
+            token = ""
+        if not token:
+            try:
+                c = cache_get(uid)
+                if c:
+                    token = str(c.get("token") or "")
+            except Exception:
+                token = ""
+        if not token:
+            not_ready.append(uid)
+            continue
+        try:
+            ok, err = await join_clan(token, guild_id, region=region)
+        except Exception as e:
+            ok, err = False, str(e)
+        if ok:
+            sent.append(uid)
+        else:
+            failed.append({"uid": uid, "error": str(err or "failed")[:80]})
+    return aiohttp.web.json_response({
+        "ok": True, "guild_id": guild_id, "sent": sent,
+        "failed": failed, "not_ready": not_ready,
     })
 
 
@@ -4231,6 +4303,7 @@ def create_web_app() -> aiohttp.web.Application:
     app.router.add_post("/api/user/redeem", api_redeem)
     app.router.add_post("/api/user/start_guild", api_start_guild)
     app.router.add_post("/api/user/start_bulk_guild", api_start_bulk_guild)
+    app.router.add_post("/api/user/bulk_join_guild", api_bulk_join_guild)
     app.router.add_post("/api/user/change_password", api_change_password)
     app.router.add_get("/api/user/squad_info", api_squad_info)
     app.router.add_get("/api/user/history", api_history)
