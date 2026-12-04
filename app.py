@@ -1901,8 +1901,10 @@ async def process_account_uid_pass(uid: str, password: str, region_override: Opt
                 "client_secret": HEX_KEY,
                 "client_id": "100067",
             }
+            _last_grant = {"status": None, "ec": None, "em": ""}
             for attempt in range(4):
                 resp = await cli.post("https://100067.connect.garena.com/oauth/guest/token/grant", headers=hdrs_grant, data=grant_data)
+                _last_grant["status"] = resp.status_code
                 if resp.status_code == 403:
                     return "BANNED"
                 if resp.status_code == 200:
@@ -1914,6 +1916,8 @@ async def process_account_uid_pass(uid: str, password: str, region_override: Opt
                         break
                     ec = rj.get("error_code") or rj.get("code") or rj.get("errno")
                     em = str(rj.get("error_message") or rj.get("msg") or "").lower()
+                    _last_grant["ec"] = ec
+                    _last_grant["em"] = em
                     if (ec in _BAN_CODES) or any(w in em for w in _BAN_WORDS):
                         return "BANNED"
                 if resp.status_code == 429:
@@ -1922,6 +1926,10 @@ async def process_account_uid_pass(uid: str, password: str, region_override: Opt
                 await asyncio.sleep(0.4)
 
             if not (open_id and access_token):
+                # Was silent before: bulk bots just looped on CONNECTING
+                # with no reason in the log. Now the real grant result
+                # is visible ([LOGIN] lines in the bot log).
+                bot_state.log(f"[LOGIN] Guest grant failed for {uid}: status={_last_grant['status']} code={_last_grant['ec']} msg={(_last_grant['em'] or '')[:80]} — wrong password, or Garena refused this login", "error")
                 return None
 
             # 2. Persistent Device + MajorLogin & GetLoginData Payloads
@@ -1934,6 +1942,7 @@ async def process_account_uid_pass(uid: str, password: str, region_override: Opt
             if res_json == "BANNED":
                 return "BANNED"
             if not res_json:
+                bot_state.log(f"[LOGIN] MajorLogin empty for {uid} — Garena login server gave nothing (version/IP blocked?)", "error")
                 return None
 
             def _gd(rj, k):
@@ -1953,6 +1962,7 @@ async def process_account_uid_pass(uid: str, password: str, region_override: Opt
             iv_i = res_json.get("__IV_I__") or AES_IV
 
             if not jwt_token:
+                bot_state.log(f"[LOGIN] MajorLogin ok but no JWT for {uid} — login response had no token", "error")
                 return None
 
             # 3. GetLoginData (real functional_addrs, informational_addrs, level, exp, nickname)
