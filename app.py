@@ -2360,7 +2360,43 @@ async def account_loop_guest(uid: str, password: str, region_override: Optional[
                 continue
 
             bot_state.log(f"[AUTHENTICATED] {uid_str} ({ad.get('nickname')}) | Group: {group_id}", "success")
-            await run_account_worker(ad, uid_str, region_override, clan_override, group_id=group_id)
+            _w0 = time.time()
+            try:
+                await run_account_worker(ad, uid_str, region_override, clan_override, group_id=group_id)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # Worker died (gateway dropped / bad token). If it died
+                # fast, the cached token is probably dead — drop it so
+                # the next login is fresh instead of retrying the same
+                # dead token for 6 hours (TOKEN_CACHE_TTL) while the
+                # dashboard shows CONNECTING forever and the squad
+                # never forms (peers only join after gateway connect).
+                if time.time() - _w0 < 120:
+                    try:
+                        cache_invalidate(uid_str)
+                    except Exception:
+                        pass
+                    try:
+                        br_engine.cache_invalidate(uid_str)
+                    except Exception:
+                        pass
+                    bot_state.log(f"[TOKEN] Dropped stale cached token for {uid_str} — fresh login next retry", "warning")
+                raise
+            else:
+                if time.time() - _w0 < 30:
+                    # Exited suspiciously fast without an error
+                    # (gateway closed immediately) — same treatment.
+                    try:
+                        cache_invalidate(uid_str)
+                    except Exception:
+                        pass
+                    try:
+                        br_engine.cache_invalidate(uid_str)
+                    except Exception:
+                        pass
+                    bot_state.log(f"[TOKEN] Worker for {uid_str} died fast — dropped cached token, fresh login next retry", "warning")
+                    await asyncio.sleep(2)
             await asyncio.sleep(0.15)
 
         except asyncio.CancelledError:
@@ -2890,6 +2926,20 @@ async def api_account_restart(request):
             launch_uid = str(cred.get("auth_uid") or cred.get("uid") or launch_uid)
             reg = reg or cred.get("region")
         if pwd:
+            # Restart must force a FRESH login: the cached token may be
+            # the dead one that kept the bot on CONNECTING, and reusing
+            # it would just fail again. Drop it before relaunching.
+            for _k in {uid, resolved_key, launch_uid, alt_auth}:
+                if not _k:
+                    continue
+                try:
+                    cache_invalidate(_k)
+                except Exception:
+                    pass
+                try:
+                    br_engine.cache_invalidate(_k)
+                except Exception:
+                    pass
             task = asyncio.create_task(br_engine.account_loop_guest(
                 launch_uid, pwd, region_override=reg, clan_override=clan, group_id=gid
             ))
