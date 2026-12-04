@@ -3018,9 +3018,10 @@ async def api_start_bulk_guild(request):
     "text": "uid:pass\\nuid:pass"} (or "accounts": [...]). No guest
     generation, no credits are charged — the accounts are the user's
     own. With a Clan ID it saves a team file for the clan, registers
-    the bots and starts them as a squad; WITHOUT a Clan ID it just
-    starts every bot standalone (group "default"), same as a single
-    Add Account — so Start works even when no guild is given.
+    the bots and starts them as a squad; WITHOUT a Clan ID it saves
+    them under a "BULK" solo group instead, so they still show up in
+    My Guilds (which only lists team files) — the workers themselves
+    still run solo with no clan join.
     """
     s = _current_user(request)
     if not s:
@@ -3041,10 +3042,41 @@ async def api_start_bulk_guild(request):
     if bot_state.creating:
         return aiohttp.web.json_response({"ok": False, "error": "Another squad launch is already in progress. Wait a moment and retry."})
     if not guild_id:
-        # No guild given: start the bots standalone, no team file.
-        started, skipped = _start_bulk_workers(entries, region=region, clan_id=None, group_id="default")
+        # No guild given: bots STILL need a team file, because My Guilds
+        # (/api/teams) only lists team files — without one the bots run
+        # but never show up there. So save them under the synthetic
+        # clan "BULK" (group BULK, BULK_2, ...) and register them like
+        # a guild squad. Workers still run solo: clan_override stays
+        # None, so no fake clan is joined.
+        bulk_accounts = [{
+            "uid": e["uid"], "password": e["password"], "account_id": e["uid"],
+            "nickname": f"JXE_{e['uid'][-4:]}", "jwt_token": "",
+            "server_url": "", "functional_addrs": "", "informational_addrs": "",
+            "server_time": int(time.time()), "aes_ak": "", "iv_i": "",
+        } for e in entries]
+        bulk_gid = save_team_file("BULK", region, bulk_accounts)
+        for a in bulk_accounts:
+            bot_state.register_account(
+                uid=a["account_id"], nickname=a["nickname"], region=region,
+                level=2, exp=48, likes=0, token="",
+                auth_uid=a["uid"], group_id=bulk_gid, clan_id="BULK",
+            )
+            bot_state.update_status(a["account_id"], "CONNECTING", 0)
+        started, skipped = _start_bulk_workers(entries, region=region, clan_id=None, group_id=bulk_gid)
+        try:
+            users = load_users()
+            u = users.get(s["username"])
+            if u:
+                u.setdefault("guilds", []).append({
+                    "guild_id": "BULK", "clan_id": "BULK",
+                    "count": len(entries), "region": region,
+                    "bulk": True, "at": time.time(),
+                })
+                save_users(users)
+        except Exception:
+            pass
         return aiohttp.web.json_response({
-            "ok": True, "group_id": "default", "started": started,
+            "ok": True, "group_id": bulk_gid, "started": started,
             "skipped": skipped, "errors": errors,
         })
     team_accounts = [{
