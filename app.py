@@ -3014,12 +3014,13 @@ async def api_start_bulk_guild(request):
     """Bulk UID:Pass guild launch — same squad as Guest Generate,
     but with the user's own accounts instead of generated guests.
 
-    Body: {"guild_id"/"clan_id": ..., "region": "BD",
+    Body: {"guild_id"/"clan_id": ... (optional), "region": "BD",
     "text": "uid:pass\\nuid:pass"} (or "accounts": [...]). No guest
     generation, no credits are charged — the accounts are the user's
-    own. Saves a team file for the clan, registers the bots, then
-    starts each worker with the same loop Guest squads use, so the
-    bots team up and matchmake together.
+    own. With a Clan ID it saves a team file for the clan, registers
+    the bots and starts them as a squad; WITHOUT a Clan ID it just
+    starts every bot standalone (group "default"), same as a single
+    Add Account — so Start works even when no guild is given.
     """
     s = _current_user(request)
     if not s:
@@ -3030,8 +3031,6 @@ async def api_start_bulk_guild(request):
         body = {}
     guild_id = str(body.get("clan_id") or body.get("guild_id") or "").strip()
     region = str(body.get("region") or "BD").upper()
-    if not guild_id:
-        return aiohttp.web.json_response({"ok": False, "error": "Guild / Clan ID is required"})
     text = body.get("text") or body.get("lines") or ""
     if isinstance(text, list):
         text = "\n".join(str(x) for x in text)
@@ -3041,6 +3040,13 @@ async def api_start_bulk_guild(request):
         return aiohttp.web.json_response({"ok": False, "error": msg, "errors": errors})
     if bot_state.creating:
         return aiohttp.web.json_response({"ok": False, "error": "Another squad launch is already in progress. Wait a moment and retry."})
+    if not guild_id:
+        # No guild given: start the bots standalone, no team file.
+        started, skipped = _start_bulk_workers(entries, region=region, clan_id=None, group_id="default")
+        return aiohttp.web.json_response({
+            "ok": True, "group_id": "default", "started": started,
+            "skipped": skipped, "errors": errors,
+        })
     team_accounts = [{
         "uid": e["uid"], "password": e["password"], "account_id": e["uid"],
         "nickname": f"JXE_{e['uid'][-4:]}", "jwt_token": "",
